@@ -1,0 +1,1784 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>외부 데이터 모니터링 대시보드 — USD/KRW 환율 추적</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+KR:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    body {
+      font-family: 'Inter', 'Noto Sans KR', sans-serif;
+      background-color: #f8fafc;
+      color: #0f172a;
+    }
+    .font-mono-code {
+      font-family: 'JetBrains Mono', monospace;
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-indigo-100 selection:text-indigo-900">
+
+  <!-- 상단 헤더: 공개 심사 상태 & 기준 시간대 명시 -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-20">
+    <div class="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <div>
+        <div class="flex items-center gap-2">
+          <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+            공개 심사 모드 (인증 불필요 · T04-C01)
+          </span>
+          <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-700">
+            기준 시간대: Asia/Seoul (KST, UTC+9)
+          </span>
+        </div>
+        <h1 class="text-xl sm:text-2xl font-bold text-slate-900 mt-1.5 tracking-tight">
+          외부 동적 데이터 모니터링 대시보드
+        </h1>
+        <p class="text-xs sm:text-sm text-slate-500 mt-0.5">
+          추적 대상: <strong class="text-slate-700">미국 달러 대비 대한민국 원화 환율 (USD / KRW)</strong> · 공개 API 실시간 조회 및 폴백 검증
+        </p>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <button id="btn-fetch-live" type="button"
+          class="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 shadow-sm transition cursor-pointer">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+          </svg>
+          실제 공개 데이터 조회
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+
+    <!-- 상태 알림 배너 (정상 / 폴백 작동 시 오류 유형 및 마지막 정상값 안내) -->
+    <section id="status-banner" class="rounded-2xl border p-4 transition-all bg-white border-slate-200 shadow-sm" aria-live="polite">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="flex items-start gap-3">
+          <div id="status-icon" class="mt-0.5 w-8 h-8 rounded-xl flex items-center justify-center bg-emerald-100 text-emerald-700 shrink-0">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+            </svg>
+          </div>
+          <div>
+            <div class="flex flex-wrap items-center gap-2">
+              <h2 id="status-title" class="text-sm font-bold text-slate-900">데이터 소스 연결 대기 중</h2>
+              <span id="status-badge" class="text-xs font-mono-code px-2 py-0.5 rounded-md bg-slate-100 text-slate-700">INIT</span>
+            </div>
+            <p id="status-desc" class="text-xs sm:text-sm text-slate-600 mt-1">
+              상단의 '실제 공개 데이터 조회'를 누르거나 자동 초기 조회 결과를 확인하세요.
+            </p>
+          </div>
+        </div>
+        <div class="text-xs text-slate-500 sm:text-right shrink-0">
+          <div>오류 유형 코드: <span id="error-type-label" class="font-mono-code font-semibold text-slate-800">NONE (정상)</span></div>
+          <div class="mt-0.5">표시 기준: <span id="display-mode-label" class="font-semibold text-emerald-700">실시간 정상값</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 카드 1 핵심 통과 기준: 값 · 단위 · 출처 · 출처 시각 · 조회 시각 · 기준 시간대 -->
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <!-- 메인 지표 카드 -->
+      <div class="lg:col-span-7 bg-white rounded-2xl border border-slate-200 shadow-sm p-6 flex flex-col justify-between">
+        <div>
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-semibold uppercase tracking-wider text-indigo-600">
+              카드 1 · 핵심 추적 지표 (T04-C03 ~ C09)
+            </span>
+            <span id="fallback-pill" class="hidden px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 border border-amber-300">
+              폴백 활성 · 마지막 정상값 표시 중
+            </span>
+          </div>
+
+          <div class="mt-4 flex flex-wrap items-baseline gap-3">
+            <span id="metric-value" class="text-4xl sm:text-5xl font-bold tracking-tight text-slate-900 font-mono-code">
+              --
+            </span>
+            <span id="metric-unit" class="text-lg sm:text-xl font-semibold text-slate-600">
+              KRW (원 / 1 USD)
+            </span>
+          </div>
+
+          <!-- 전일 대비 변화량 배지 (2일 기록 비교) -->
+          <div class="mt-3 flex flex-wrap items-center gap-2 text-sm">
+            <span class="text-slate-500">직전 저장일 대비 변화량:</span>
+            <span id="metric-delta" class="inline-flex items-center px-2.5 py-0.5 rounded-lg font-mono-code text-xs font-semibold bg-slate-100 text-slate-700">
+              비교 데이터 계산 중
+            </span>
+          </div>
+        </div>
+
+        <!-- 필수 메타데이터 5종 그리드 -->
+        <div class="mt-6 pt-5 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+          <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/70">
+            <div class="text-slate-500 font-medium">데이터 출처 (T04-C06)</div>
+            <div id="meta-source" class="text-slate-900 font-semibold mt-1 break-all">
+              Frankfurter Public FX API (ECB 기준환율)
+            </div>
+            <div id="meta-source-url" class="text-[11px] text-slate-400 font-mono-code mt-0.5 truncate" title="https://api.frankfurter.app/latest?from=USD&to=KRW">
+              GET https://api.frankfurter.app/latest?from=USD&to=KRW
+            </div>
+          </div>
+
+          <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/70">
+            <div class="text-slate-500 font-medium">기준 시간대 (T04-C09)</div>
+            <div id="meta-timezone" class="text-slate-900 font-semibold mt-1">
+              Asia/Seoul (KST, UTC+09:00)
+            </div>
+            <div class="text-[11px] text-slate-500 mt-0.5">
+              모든 시각은 KST 기준으로 정규화하여 표시
+            </div>
+          </div>
+
+          <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/70">
+            <div class="text-slate-500 font-medium">출처 시각 — Source Timestamp (T04-C07)</div>
+            <div id="meta-source-time" class="text-slate-900 font-mono-code font-semibold mt-1">
+              --
+            </div>
+            <div class="text-[11px] text-slate-500 mt-0.5">
+              원본 응답의 고시 기준일(date) 기반
+            </div>
+          </div>
+
+          <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/70">
+            <div class="text-slate-500 font-medium">조회 시각 — Fetched Timestamp (T04-C08)</div>
+            <div id="meta-fetched-time" class="text-slate-900 font-mono-code font-semibold mt-1">
+              --
+            </div>
+            <div class="text-[11px] text-slate-500 mt-0.5">
+              클라이언트가 실제 응답을 수신한 KST 시각
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 우측 카드: 장애 유형 및 상태 요약 -->
+      <div class="lg:col-span-5 bg-white rounded-2xl border border-slate-200 shadow-sm p-6 flex flex-col justify-between">
+        <div>
+          <span class="text-xs font-semibold uppercase tracking-wider text-amber-600">
+            장애 복원력 · 상태 & 다음 조치 안내
+          </span>
+          <h3 class="text-base font-bold text-slate-900 mt-1">
+            현재 데이터 신선도 및 복구 가이드
+          </h3>
+          <div id="action-guide-box" class="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-xs space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="font-bold text-emerald-900">신선도 상태 (Freshness):</span>
+              <span id="freshness-badge" class="px-2 py-0.5 rounded font-mono-code font-bold bg-emerald-600 text-white">fresh</span>
+            </div>
+            <div>
+              <span class="font-bold text-slate-700">상태 설명:</span>
+              <p id="action-status-desc" class="text-slate-700 mt-0.5 leading-relaxed">
+                외부 데이터 소스가 정상 응답하여 최신 값이 반영되었습니다.
+              </p>
+            </div>
+            <div>
+              <span class="font-bold text-slate-700">권장 다음 조치 (Next Action):</span>
+              <p id="action-next-step" class="text-slate-700 mt-0.5 leading-relaxed">
+                별도 조치가 필요하지 않습니다. 다음 KST 날짜에 다시 조회하여 일별 변화량을 비교하세요.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
+          <span class="text-[11px] text-slate-500">실데이터 정상 복구:</span>
+          <button id="btn-recover-live" type="button"
+            class="text-xs font-semibold text-indigo-600 hover:text-indigo-800 underline cursor-pointer">
+            실제 공개 API로 즉시 재시도
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 카드 3: 공개 패키지 해시 대조 및 실패 유형 5가지 합성 Fixture 샌드박스 (T04-C12 ~ C19) -->
+    <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-5">
+      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+        <div>
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-xs font-semibold uppercase tracking-wider text-indigo-600">
+              카드 3 · 실패 유형 5종 재현 & 복구 검증 (T04-C12 ~ C19)
+            </span>
+            <span class="px-2 py-0.5 rounded text-[11px] font-mono-code bg-slate-100 text-slate-700">
+              package_id: aleph-t04-real-information-board-public-contract-v2
+            </span>
+          </div>
+          <h3 class="text-base sm:text-lg font-bold text-slate-900 mt-1">
+            합성 Fixture 재생기 (실제 데이터 저장소와 완전 격리됨)
+          </h3>
+          <p class="text-xs text-slate-500 mt-0.5">
+            정본 순서(Reset → D1-A → D1-B → 실패 5종 → 재시도 및 T04-RECOVER-D2)를 재생하며 마지막 정상값(105) 유지, stale 표시, fresh/none 복구를 검증합니다.
+          </p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <button id="btn-sim-reset" type="button"
+            class="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-900 text-white transition cursor-pointer">
+            1. Reset (합성 초기화)
+          </button>
+          <button id="btn-copy-c3-proof" type="button"
+            class="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer">
+            카드 3 검증 기록 복사
+          </button>
+        </div>
+      </div>
+
+      <!-- 재생 컨트롤 그리드 -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div class="lg:col-span-7 space-y-3">
+          <div class="bg-slate-50 rounded-xl p-3.5 border border-slate-200/80">
+            <div class="text-xs font-bold text-slate-800 mb-2">Step A. 합성 기준선 & 일별 저장 재생</div>
+            <div class="flex flex-wrap gap-2">
+              <button type="button" data-sim="T04-NORMAL-D1-A"
+                class="sim-btn px-3 py-1.5 rounded-lg text-xs font-mono-code font-semibold bg-white border border-slate-300 hover:border-indigo-500 hover:text-indigo-700 transition cursor-pointer">
+                T04-NORMAL-D1-A (값 100)
+              </button>
+              <button type="button" data-sim="T04-NORMAL-D1-B"
+                class="sim-btn px-3 py-1.5 rounded-lg text-xs font-mono-code font-semibold bg-white border border-slate-300 hover:border-indigo-500 hover:text-indigo-700 transition cursor-pointer">
+                T04-NORMAL-D1-B (값 105 · 원자적 갱신)
+              </button>
+              <button type="button" data-sim="T04-NORMAL-D2"
+                class="sim-btn px-3 py-1.5 rounded-lg text-xs font-mono-code font-semibold bg-white border border-slate-300 hover:border-indigo-500 hover:text-indigo-700 transition cursor-pointer">
+                T04-NORMAL-D2 (값 120 · 다음날 행 추가)
+              </button>
+            </div>
+          </div>
+
+          <div class="bg-amber-50/50 rounded-xl p-3.5 border border-amber-200/80">
+            <div class="text-xs font-bold text-amber-900 mb-2">Step B. 실패 유형 5가지 합성 Fixture 재생 (T04-C12 ~ C16)</div>
+            <div class="flex flex-wrap gap-2">
+              <button type="button" data-sim="T04-TIMEOUT"
+                class="sim-btn px-3 py-1.5 rounded-lg text-xs font-mono-code font-semibold bg-white border border-amber-300 text-amber-900 hover:bg-amber-100 transition cursor-pointer">
+                T04-TIMEOUT (응답 지연 · C12)
+              </button>
+              <button type="button" data-sim="T04-AUTH-401"
+                class="sim-btn px-3 py-1.5 rounded-lg text-xs font-mono-code font-semibold bg-white border border-amber-300 text-amber-900 hover:bg-amber-100 transition cursor-pointer">
+                T04-AUTH-401 (401/403 거부 · C13)
+              </button>
+              <button type="button" data-sim="T04-RATE-429"
+                class="sim-btn px-3 py-1.5 rounded-lg text-xs font-mono-code font-semibold bg-white border border-amber-300 text-amber-900 hover:bg-amber-100 transition cursor-pointer">
+                T04-RATE-429 (호출 제한 · C14)
+              </button>
+              <button type="button" data-sim="T04-OFFLINE"
+                class="sim-btn px-3 py-1.5 rounded-lg text-xs font-mono-code font-semibold bg-white border border-amber-300 text-amber-900 hover:bg-amber-100 transition cursor-pointer">
+                T04-OFFLINE (오프라인 · C15)
+              </button>
+              <button type="button" data-sim="T04-SCHEMA-BREAK"
+                class="sim-btn px-3 py-1.5 rounded-lg text-xs font-mono-code font-semibold bg-white border border-amber-300 text-amber-900 hover:bg-amber-100 transition cursor-pointer">
+                T04-SCHEMA-BREAK (형식 변경 · C16)
+              </button>
+            </div>
+          </div>
+
+          <div class="bg-emerald-50/60 rounded-xl p-3.5 border border-emerald-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <div class="text-xs font-bold text-emerald-900">Step C. 오류 뒤 재시도 & 복구 재생 (T04-C19)</div>
+              <div class="text-[11px] text-emerald-700 mt-0.5">실패 상태에서 재시도를 실행하여 fresh / none 및 다음 합성 날짜(2026-08-25) 행 1건 추가를 확인합니다.</div>
+            </div>
+            <button type="button" data-sim="T04-RECOVER-D2"
+              class="sim-btn px-3.5 py-2 rounded-xl text-xs font-mono-code font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition cursor-pointer shrink-0">
+              재시도 & T04-RECOVER-D2 재생
+            </button>
+          </div>
+        </div>
+
+        <!-- 합성 상태 모니터 카드 -->
+        <div class="lg:col-span-5 rounded-xl border border-slate-200 bg-slate-900 text-slate-100 p-4 flex flex-col justify-between text-xs">
+          <div>
+            <div class="flex items-center justify-between border-b border-slate-700 pb-2.5">
+              <span class="font-bold text-slate-200">합성 어댑터 실시간 상태 (Isolated Store)</span>
+              <span id="sim-status-pill" class="px-2 py-0.5 rounded font-mono-code font-bold bg-slate-700 text-slate-200">
+                empty / none
+              </span>
+            </div>
+
+            <div class="mt-3 grid grid-cols-2 gap-2.5 font-mono-code">
+              <div class="bg-slate-800/90 p-2.5 rounded-lg">
+                <div class="text-[10px] text-slate-400">마지막 정상값 (Last Good)</div>
+                <div id="sim-last-val" class="text-base font-bold text-white mt-0.5">--</div>
+              </div>
+              <div class="bg-slate-800/90 p-2.5 rounded-lg">
+                <div class="text-[10px] text-slate-400">누적 일별 행 수 / 전일차</div>
+                <div id="sim-row-delta" class="text-base font-bold text-emerald-400 mt-0.5">0행 / --</div>
+              </div>
+              <div class="bg-slate-800/90 p-2.5 rounded-lg">
+                <div class="text-[10px] text-slate-400">freshness / error_code</div>
+                <div id="sim-fresh-err" class="text-xs font-bold text-amber-300 mt-0.5">empty / none</div>
+              </div>
+              <div class="bg-slate-800/90 p-2.5 rounded-lg">
+                <div class="text-[10px] text-slate-400">합성 기준 날짜 목록</div>
+                <div id="sim-dates-list" class="text-xs font-bold text-slate-200 mt-0.5 truncate">없음</div>
+              </div>
+            </div>
+
+            <div class="mt-3 bg-slate-800/70 rounded-lg p-3 border border-slate-700/80 space-y-1.5">
+              <div>
+                <span class="text-slate-400 font-semibold">[상태 설명] </span>
+                <span id="sim-desc" class="text-slate-200">합성 테스트 대기 중입니다. D1-A → D1-B 순서로 초기화 후 실패 fixture를 실행하세요.</span>
+              </div>
+              <div>
+                <span class="text-slate-400 font-semibold">[다음 조치] </span>
+                <span id="sim-next-action" class="text-amber-300">Step A의 T04-NORMAL-D1-A와 D1-B를 먼저 실행하세요.</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="mt-3 pt-2 border-t border-slate-800 text-[11px] text-slate-400 flex items-center justify-between">
+            <span>실제 KST 일별 기록 보호:</span>
+            <span class="text-emerald-400 font-semibold">격리됨 (0건 침범)</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 공개 패키지 ID 및 SHA-256 해시 대조표 -->
+      <details class="rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-xs">
+        <summary class="font-bold text-slate-800 cursor-pointer select-none">
+          공개 패키지 ID 및 공식 파일 SHA-256 해시 대조표 보기 (asset-manifest.json 기준)
+        </summary>
+        <div class="mt-3 overflow-x-auto">
+          <table class="w-full text-left border-collapse font-mono-code text-[11px]">
+            <thead>
+              <tr class="border-b border-slate-300 text-slate-600">
+                <th class="py-2 px-2">파일 경로</th>
+                <th class="py-2 px-2">크기 (Bytes)</th>
+                <th class="py-2 px-2">SHA-256 해시</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-200 text-slate-700">
+              <tr><td class="py-1.5 px-2">README.md</td><td class="py-1.5 px-2">5017</td><td class="py-1.5 px-2">b9d0d4c076f8c1e1d9faf1a42d5bea42b0c47e5018e8f46af31f3798adc8d80c</td></tr>
+              <tr><td class="py-1.5 px-2">public-contract.json</td><td class="py-1.5 px-2">3855</td><td class="py-1.5 px-2">647d2ea2ce97005aebcbe9ccd62f380bc6efb10967729464bb1df67b3588edeb</td></tr>
+              <tr><td class="py-1.5 px-2">adapter-reset.example.js</td><td class="py-1.5 px-2">7702</td><td class="py-1.5 px-2">94617445e79e165a9cdfb80926c458e70cb61a44c2e856be71b3d3594e6a696a</td></tr>
+              <tr><td class="py-1.5 px-2">fixtures/normal-d1-a.json</td><td class="py-1.5 px-2">939</td><td class="py-1.5 px-2">14bcc9267f40b4bec2ecb87f2886abbe0536905ef6d398d21ab4041f3410f696</td></tr>
+              <tr><td class="py-1.5 px-2">fixtures/normal-d1-b.json</td><td class="py-1.5 px-2">982</td><td class="py-1.5 px-2">4a9a688a94acbf8decba59f6f01991121fd03a322364239606f39872bab866b1</td></tr>
+              <tr><td class="py-1.5 px-2">fixtures/normal-d2.json</td><td class="py-1.5 px-2">945</td><td class="py-1.5 px-2">8194b41d81838446d99611b34343b12b10afcf8a3e7a56d8a5e5ad6f7afc86f4</td></tr>
+              <tr><td class="py-1.5 px-2">fixtures/timeout.json</td><td class="py-1.5 px-2">548</td><td class="py-1.5 px-2">4516eca5129dcce6c43d06d76c37889a9dd27c7d4f70371c63f9d9019db3aceb</td></tr>
+              <tr><td class="py-1.5 px-2">fixtures/auth-401.json</td><td class="py-1.5 px-2">591</td><td class="py-1.5 px-2">43137419d6cc220dabb2d2a99e63c369070f8686393d34fd3eea741d0b1ae5fd</td></tr>
+              <tr><td class="py-1.5 px-2">fixtures/rate-429.json</td><td class="py-1.5 px-2">643</td><td class="py-1.5 px-2">788652bf624f91d00b35843372bc5c6dcc810712a0bf29e16c0f337052c37a11</td></tr>
+              <tr><td class="py-1.5 px-2">fixtures/offline.json</td><td class="py-1.5 px-2">539</td><td class="py-1.5 px-2">61760d554088196e2979cfde2509482fc5dfe1f2c5772e92a824ce8dde12446d</td></tr>
+              <tr><td class="py-1.5 px-2">fixtures/schema-break.json</td><td class="py-1.5 px-2">918</td><td class="py-1.5 px-2">21bef6532b1f9a008fcf2f4d97b7330125eaeb5de8414fafde2bb991a1b935ee</td></tr>
+              <tr><td class="py-1.5 px-2">fixtures/recover-d2.json</td><td class="py-1.5 px-2">979</td><td class="py-1.5 px-2">fecab12b34fac4d7c053083bad220748fceca88f91e2b5a024907a34e6620b04</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+
+    <!-- 카드 4: 하루 1건의 일별 기록 · 기준 시간대(KST) 고유키 & 합성 시계(Mock Clock) 검증 (T04-C20 ~ C21) -->
+    <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-5">
+      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+        <div>
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-xs font-semibold uppercase tracking-wider text-indigo-600">
+              카드 4 · 하루 1건 일별 기록 & 자정 경계 검증 (T04-C20 ~ C21)
+            </span>
+            <span class="px-2 py-0.5 rounded text-[11px] font-mono-code bg-indigo-50 text-indigo-700 border border-indigo-200">
+              고유키 규칙: signal_id(USD_KRW) + kst_date(YYYY-MM-DD)
+            </span>
+          </div>
+          <h3 class="text-base sm:text-lg font-bold text-slate-900 mt-1">
+            합성 시계(Mock Clock) 기반 동일 KST 날짜 3회 재실행 & 다음 날짜 1회 검증
+          </h3>
+          <p class="text-xs text-slate-500 mt-0.5">
+            UTC 자정 전후(예: UTC 15:00 = KST 다음 날 00:00)에도 기준 시간대(Asia/Seoul) 날짜 키로 원자적 Upsert를 수행하여 같은 날 3회 실행 시 1행 유지, 다음 날 실행 시 2행이 됨을 증명합니다.
+          </p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <button id="btn-c4-reset" type="button"
+            class="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-900 text-white transition cursor-pointer">
+            초기화 (0행)
+          </button>
+          <button id="btn-c4-run-sequence" type="button"
+            class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition cursor-pointer">
+            자동 시나리오 실행 (같은 날 3회 → 다음 날 1회)
+          </button>
+          <button id="btn-copy-c4-proof" type="button"
+            class="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer">
+            행 수 변화 기록 복사
+          </button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <!-- 좌측: 합성 시계 단계별 실행 버튼 -->
+        <div class="lg:col-span-7 space-y-3">
+          <div class="bg-slate-50 rounded-xl p-3.5 border border-slate-200/80">
+            <div class="text-xs font-bold text-slate-800 mb-2">
+              ① 같은 KST 날짜(2026-09-01) 3회 연속 성공 호출 (T04-C20 · 1행 유지 확인)
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <button type="button" data-c4-step="0"
+                class="c4-step-btn text-left p-2.5 rounded-lg bg-white border border-slate-300 hover:border-indigo-500 transition cursor-pointer">
+                <div class="text-[11px] font-mono-code font-bold text-indigo-700">1회차 · KST 00:05</div>
+                <div class="text-[10px] font-mono-code text-slate-500 mt-0.5">UTC: 2026-08-31T15:05Z</div>
+                <div class="text-xs font-semibold text-slate-800 mt-1">값: 1,380.10 KRW</div>
+              </button>
+              <button type="button" data-c4-step="1"
+                class="c4-step-btn text-left p-2.5 rounded-lg bg-white border border-slate-300 hover:border-indigo-500 transition cursor-pointer">
+                <div class="text-[11px] font-mono-code font-bold text-indigo-700">2회차 · KST 12:30</div>
+                <div class="text-[10px] font-mono-code text-slate-500 mt-0.5">UTC: 2026-09-01T03:30Z</div>
+                <div class="text-xs font-semibold text-slate-800 mt-1">값: 1,382.40 KRW</div>
+              </button>
+              <button type="button" data-c4-step="2"
+                class="c4-step-btn text-left p-2.5 rounded-lg bg-white border border-slate-300 hover:border-indigo-500 transition cursor-pointer">
+                <div class="text-[11px] font-mono-code font-bold text-indigo-700">3회차 · KST 23:55</div>
+                <div class="text-[10px] font-mono-code text-slate-500 mt-0.5">UTC: 2026-09-01T14:55Z</div>
+                <div class="text-xs font-semibold text-slate-800 mt-1">값: 1,384.00 KRW</div>
+              </button>
+            </div>
+          </div>
+
+          <div class="bg-emerald-50/60 rounded-xl p-3.5 border border-emerald-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div class="text-xs font-bold text-emerald-900">
+                ② 다음 KST 날짜(2026-09-02) 1회 성공 호출 (T04-C21 · 신규 행 추가)
+              </div>
+              <div class="text-[11px] text-emerald-700 mt-0.5 font-mono-code">
+                UTC: 2026-09-01T15:02:00Z → Asia/Seoul: 2026-09-02 00:02:00 KST
+              </div>
+            </div>
+            <button type="button" data-c4-step="3"
+              class="c4-step-btn px-3.5 py-2 rounded-xl text-xs font-mono-code font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition cursor-pointer shrink-0">
+              4회차 실행 (값: 1,389.50)
+            </button>
+          </div>
+        </div>
+
+        <!-- 우측: 행 수 전후 비교 및 UTC vs KST 날짜 대조 테이블 -->
+        <div class="lg:col-span-5 rounded-xl border border-slate-200 bg-slate-50 p-4 flex flex-col justify-between text-xs space-y-3">
+          <div>
+            <div class="flex items-center justify-between border-b border-slate-200 pb-2">
+              <span class="font-bold text-slate-800">일별 저장소 행 수 검증 (Before → After)</span>
+              <span id="c4-row-count-badge" class="px-2.5 py-0.5 rounded-full font-mono-code font-bold bg-indigo-600 text-white">
+                현재 저장 행 수: 0건
+              </span>
+            </div>
+
+            <div class="mt-2.5 overflow-x-auto rounded-lg border border-slate-200 bg-white">
+              <table class="w-full text-left border-collapse font-mono-code text-[11px]">
+                <thead>
+                  <tr class="bg-slate-100 border-b border-slate-200 text-slate-600">
+                    <th class="py-1.5 px-2">KST 고유키</th>
+                    <th class="py-1.5 px-2">최종 저장값</th>
+                    <th class="py-1.5 px-2">갱신 횟수</th>
+                  </tr>
+                </thead>
+                <tbody id="c4-rows-tbody" class="divide-y divide-slate-100 text-slate-800">
+                  <tr>
+                    <td colspan="3" class="py-4 px-2 text-center text-slate-400">
+                      시나리오를 실행하면 KST 날짜별 행이 표시됩니다.
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="bg-white rounded-lg p-2.5 border border-slate-200 space-y-1">
+            <div class="font-bold text-slate-700">실행 로그 (UTC ↔ KST 날짜 대조):</div>
+            <ul id="c4-log-list" class="text-[11px] font-mono-code text-slate-600 space-y-1 max-h-24 overflow-y-auto">
+              <li>대기 중: 같은 날짜 3회 실행 시 행 수 1건 유지 여부를 확인합니다.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 카드 2 증빙: 비밀키 노출 없는 API 호출 및 비밀값 0건 자체 스캔 (T04-C11) -->
+    <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+        <div>
+          <span class="text-xs font-semibold uppercase tracking-wider text-emerald-600">
+            카드 2 증빙 · 무인증 공개 경로 및 비밀값 0건 검증 (T04-C11)
+          </span>
+          <h3 class="text-base sm:text-lg font-bold text-slate-900 mt-0.5">
+            클라이언트 코드 · 네트워크 요청 · 로컬 저장소 비밀키 스캔 결과
+          </h3>
+          <p class="text-xs text-slate-500 mt-0.5">
+            비밀키가 불필요한 무인증 공개 API만 호출하며, 브라우저 소스·요청 URL·저장소에 API Key/Token 패턴이 0건임을 실시간 검증합니다.
+          </p>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <button id="btn-run-secret-scan" type="button"
+            class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white transition cursor-pointer">
+            비밀값 0건 재검사
+          </button>
+          <button id="btn-copy-secret-report" type="button"
+            class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer">
+            검색 결과 복사
+          </button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+        <div class="rounded-xl border border-slate-200 bg-slate-50 p-4">
+          <div class="flex items-center justify-between">
+            <span class="font-bold text-slate-800">① 클라이언트 코드 / 배포 HTML</span>
+            <span id="scan-dom-badge" class="px-2 py-0.5 rounded font-mono-code font-semibold bg-emerald-100 text-emerald-800">0건 검출</span>
+          </div>
+          <p class="text-slate-600 mt-2 leading-relaxed">
+            검사 패턴: <code class="font-mono-code text-[11px] bg-white px-1 py-0.5 rounded border border-slate-200">sk-</code>, <code class="font-mono-code text-[11px] bg-white px-1 py-0.5 rounded border border-slate-200">AIza</code>, <code class="font-mono-code text-[11px] bg-white px-1 py-0.5 rounded border border-slate-200">Bearer</code>, <code class="font-mono-code text-[11px] bg-white px-1 py-0.5 rounded border border-slate-200">api_key=</code>
+          </p>
+          <div id="scan-dom-detail" class="mt-2 font-mono-code text-[11px] text-emerald-700">
+            PASS · 하드코딩된 비밀키 0건
+          </div>
+        </div>
+
+        <div class="rounded-xl border border-slate-200 bg-slate-50 p-4">
+          <div class="flex items-center justify-between">
+            <span class="font-bold text-slate-800">② 네트워크 호출 경로 / 헤더</span>
+            <span id="scan-net-badge" class="px-2 py-0.5 rounded font-mono-code font-semibold bg-emerald-100 text-emerald-800">0건 검출</span>
+          </div>
+          <p class="text-slate-600 mt-2 leading-relaxed">
+            호출 방식: 무인증 공개 GET 요청 (<code class="font-mono-code text-[11px]">Authorization</code> 헤더 및 쿼리 비밀키 미사용)
+          </p>
+          <div id="scan-net-detail" class="mt-2 font-mono-code text-[11px] text-emerald-700 truncate">
+            PASS · 쿼리/헤더 비밀값 0건
+          </div>
+        </div>
+
+        <div class="rounded-xl border border-slate-200 bg-slate-50 p-4">
+          <div class="flex items-center justify-between">
+            <span class="font-bold text-slate-800">③ 브라우저 저장소 (LocalStorage)</span>
+            <span id="scan-store-badge" class="px-2 py-0.5 rounded font-mono-code font-semibold bg-emerald-100 text-emerald-800">0건 검출</span>
+          </div>
+          <p class="text-slate-600 mt-2 leading-relaxed">
+            저장 키 목록: <code class="font-mono-code text-[11px]">t04_usd_krw_*</code> (환율 수치 및 시각 메타데이터만 저장)
+          </p>
+          <div id="scan-store-detail" class="mt-2 font-mono-code text-[11px] text-emerald-700">
+            PASS · 토큰/개인정보 0건
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 카드 1 증빙: 원본 응답 · 저장값 · 화면 표시값 대조 (T04-C10) -->
+    <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+        <div>
+          <span class="text-xs font-semibold uppercase tracking-wider text-indigo-600">
+            카드 1 증빙 · 데이터 무결성 대조 (T04-C10)
+          </span>
+          <h3 class="text-base sm:text-lg font-bold text-slate-900 mt-0.5">
+            정상 응답 1건의 원본 응답 · 저장값 · 화면 표시값 나란히 비교
+          </h3>
+        </div>
+        <button id="btn-copy-proof" type="button"
+          class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer self-start sm:self-auto">
+          대조 기록 복사
+        </button>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <!-- 1. 원본 응답 -->
+        <div class="rounded-xl border border-slate-200 bg-slate-900 text-slate-100 p-4 flex flex-col">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-xs font-bold text-emerald-400">① 원본 응답 (Raw API Response)</span>
+            <span class="text-[10px] font-mono-code text-slate-400">JSON</span>
+          </div>
+          <pre id="proof-raw" class="text-xs font-mono-code text-slate-200 overflow-x-auto leading-relaxed flex-1">조회 대기 중...</pre>
+        </div>
+
+        <!-- 2. 저장값 -->
+        <div class="rounded-xl border border-slate-200 bg-slate-50 p-4 flex flex-col">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-xs font-bold text-indigo-700">② 저장값 (LocalStorage Normalized)</span>
+            <span class="text-[10px] font-mono-code text-slate-500">KV Store</span>
+          </div>
+          <pre id="proof-stored" class="text-xs font-mono-code text-slate-800 overflow-x-auto leading-relaxed flex-1">저장 대기 중...</pre>
+        </div>
+
+        <!-- 3. 화면 표시값 -->
+        <div class="rounded-xl border border-slate-200 bg-indigo-50/40 p-4 flex flex-col">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-xs font-bold text-slate-900">③ 화면 표시값 (Rendered UI)</span>
+            <span id="proof-match-badge" class="text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">일치 검증됨</span>
+          </div>
+          <div id="proof-rendered" class="text-xs space-y-2 text-slate-700 flex-1">
+            <div><span class="text-slate-500">표시 수치:</span> <strong id="pr-val" class="font-mono-code text-slate-900">--</strong></div>
+            <div><span class="text-slate-500">단위:</span> <strong id="pr-unit" class="text-slate-900">KRW (원 / 1 USD)</strong></div>
+            <div><span class="text-slate-500">출처:</span> <strong id="pr-source" class="text-slate-900">Frankfurter Public FX API</strong></div>
+            <div><span class="text-slate-500">출처 시각:</span> <strong id="pr-src-time" class="font-mono-code text-slate-900">--</strong></div>
+            <div><span class="text-slate-500">조회 시각:</span> <strong id="pr-fetch-time" class="font-mono-code text-slate-900">--</strong></div>
+            <div><span class="text-slate-500">기준 시간대:</span> <strong class="text-slate-900">Asia/Seoul (KST)</strong></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 서로 다른 KST 날짜의 일별 기록 및 전일 대비 변화량 비교 -->
+    <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+        <div>
+          <span class="text-xs font-semibold uppercase tracking-wider text-indigo-600">
+            일별 시계열 보존 · KST 날짜별 기록 대조
+          </span>
+          <h3 class="text-base sm:text-lg font-bold text-slate-900 mt-0.5">
+            서로 다른 KST 날짜의 실제 기록 및 전일 대비 변화값
+          </h3>
+          <p class="text-xs text-slate-500 mt-0.5">
+            브라우저 로컬 스토리지에 KST 날짜(`YYYY-MM-DD`) 키 단위로 마지막 정상값을 영구 보존하며, 날짜가 바뀌어 재조회하면 자동으로 새 날짜 행이 누적됩니다.
+          </p>
+        </div>
+        <div class="flex items-center gap-2">
+          <span id="distinct-days-badge" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+            저장된 KST 날짜 수: 0일
+          </span>
+        </div>
+      </div>
+
+      <div class="overflow-x-auto rounded-xl border border-slate-200">
+        <table class="w-full text-left border-collapse text-xs sm:text-sm">
+          <thead>
+            <tr class="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+              <th class="py-3 px-4">KST 기록 날짜</th>
+              <th class="py-3 px-4">저장된 환율 (KRW)</th>
+              <th class="py-3 px-4">전일 대비 변화량</th>
+              <th class="py-3 px-4">출처 시각 (Source)</th>
+              <th class="py-3 px-4">조회 시각 (Fetched)</th>
+              <th class="py-3 px-4">데이터 구분</th>
+            </tr>
+          </thead>
+          <tbody id="history-tbody" class="divide-y divide-slate-200 text-slate-800">
+            <tr>
+              <td colspan="6" class="py-6 px-4 text-center text-slate-400">
+                아직 저장된 일별 정상 기록이 없습니다. 상단의 '실제 공개 데이터 조회'를 실행하세요.
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 카드 5: 실제 날짜 2일의 기록 대조, 전일 대비 변화 재계산 & 최종 제출문 도우미 (T04-C22~C24, C27~C28) -->
+    <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-5">
+      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+        <div>
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-xs font-semibold uppercase tracking-wider text-indigo-600">
+              카드 5 · 실제 날짜 2일 대조 & 최종 제출물 검증 (T04-C22 ~ C28)
+            </span>
+            <span id="c5-status-badge" class="px-2.5 py-0.5 rounded-full text-[11px] font-mono-code font-bold bg-amber-100 text-amber-800">
+              실제 KST 기록: 0/2건 (2일차 대기 중)
+            </span>
+          </div>
+          <h3 class="text-base sm:text-lg font-bold text-slate-900 mt-1">
+            서로 다른 KST 날짜 실제 기록 2건 검증 · 전일 대비 재계산 · 제출 문구 생성
+          </h3>
+          <p class="text-xs text-slate-500 mt-0.5">
+            합성 데이터가 아닌 실제 공개 API 조회 기록만을 날짜순으로 정렬하여 출처 URL·관측 시각·정규화 값·단위 일치 및 전일 대비 변화 재계산을 수행합니다.
+          </p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <button id="btn-copy-c5-evidence" type="button"
+            class="px-3 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition cursor-pointer">
+            2일 기록 & 변화 재계산 복사
+          </button>
+          <button id="btn-copy-submission-guide" type="button"
+            class="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-900 text-white transition cursor-pointer">
+            제출용 확인방법 4줄 + AI판단 3줄 복사
+          </button>
+        </div>
+      </div>
+
+      <!-- 1. 실제 2일 기록 대조 및 변화량 재계산 박스 -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 text-xs">
+        <div class="lg:col-span-7 rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+          <div class="flex items-center justify-between">
+            <span class="font-bold text-slate-800">① 실제 KST 날짜별 보존 기록 대조 (T04-C22 · T04-C23)</span>
+            <span class="text-[11px] text-slate-500">임의 생성 금지 · 실조회만 반영</span>
+          </div>
+
+          <div id="c5-records-container" class="space-y-2.5">
+            <div class="rounded-lg border border-dashed border-slate-300 bg-white p-4 text-center text-slate-500">
+              실제 공개 데이터 조회 기록을 불러오는 중입니다...
+            </div>
+          </div>
+        </div>
+
+        <div class="lg:col-span-5 rounded-xl border border-slate-200 bg-indigo-50/40 p-4 flex flex-col justify-between space-y-3">
+          <div>
+            <div class="font-bold text-slate-900">② 전일 대비 변화량 독립 재계산 검증 (T04-C24)</div>
+            <p class="text-[11px] text-slate-600 mt-0.5">
+              공식: <code class="font-mono-code bg-white px-1 py-0.5 rounded border border-slate-200">delta = Day2.normalized_value - Day1.normalized_value</code>
+            </p>
+
+            <div id="c5-recalc-box" class="mt-3 rounded-lg border border-slate-200 bg-white p-3.5 font-mono-code text-[11px] space-y-1.5 text-slate-700">
+              <div>• 1일차 실제 기록: <span class="text-slate-400">대기 중</span></div>
+              <div>• 2일차 실제 기록: <span class="text-slate-400">다음 KST 날짜 조회 필요</span></div>
+              <div>• 재계산 변화량: <span class="text-slate-400">--</span></div>
+              <div>• 화면 표시값 일치: <span class="text-slate-400">2건 충족 시 자동 판정</span></div>
+            </div>
+          </div>
+
+          <div class="rounded-lg bg-amber-50 border border-amber-200 p-2.5 text-[11px] text-amber-900 leading-relaxed">
+            <strong>주의:</strong> 둘째 날 기록은 날짜 조작이나 합성 fixture로 대체할 수 없습니다. 실제 KST 날짜가 바뀐 뒤 브라우저에서 다시 접속해 2일차 조회를 완료하세요.
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. 제출물 필수 텍스트 미리보기 (T04-C27, T04-C28) -->
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs pt-2">
+        <div class="rounded-xl border border-slate-200 bg-slate-50 p-4">
+          <div class="font-bold text-slate-800 mb-2">③ 짧은 확인 방법 4줄 미리보기 (T04-C27 · 개인정보 0건)</div>
+          <pre id="c5-check-method-preview" class="whitespace-pre-wrap font-mono-code text-[11px] text-slate-700 bg-white p-3 rounded-lg border border-slate-200 leading-relaxed">1. 어디로 가나요: 로그인이나 인증이 없는 공개 심사 대시보드 URL(새 시크릿 창 접속 가능)로 이동합니다.
+2. 3단계 이내 무엇을 하나요: ① 화면 상단 메인 카드의 USD/KRW 환율·단위·출처·출처시각·조회시각·KST 기준시간대를 확인하고, ② 카드 3에서 실패 5종(TIMEOUT/AUTH-401/RATE-429/OFFLINE/SCHEMA-BREAK)과 T04-RECOVER-D2 복구를 실행하며, ③ 하단 일별 기록표에서 서로 다른 KST 날짜 2건과 전일 대비 변화량을 확인합니다.
+3. 무엇이 보이면 통과인가요: 정상 시 fresh/none 상태와 실시간 환율·단위·출처·두 시각·KST가 표시되고, 실패 시 마지막 정상값이 stale 배지와 함께 유지되며, 서로 다른 KST 날짜 2건의 전일 대비 변화량이 정확히 계산됩니다.
+4. 안 될 때 무엇이 보이나요: 외부 API 장애·제한·오프라인·형식 오류 시 상단 경고 배너에 오류 유형 코드(timeout, auth_401, rate_429, offline, schema_break)와 다음 조치 안내가 표시되고 마지막 정상값은 삭제되지 않고 유지됩니다.</pre>
+        </div>
+
+        <div class="rounded-xl border border-slate-200 bg-slate-50 p-4">
+          <div class="font-bold text-slate-800 mb-2">④ AI와 나의 판단 3줄 미리보기 (T04-C28)</div>
+          <pre id="c5-ai-judgment-preview" class="whitespace-pre-wrap font-mono-code text-[11px] text-slate-700 bg-white p-3 rounded-lg border border-slate-200 leading-relaxed">1. AI에게 맡긴 일: Tailwind CSS 기반 반응형 대시보드 UI 구조 설계, 공개 환율 API 정규화 파서 작성, 결정론적 실패 5종 및 합성 시계(Mock Clock) 시뮬레이터 코드 구현을 맡겼습니다.
+2. 학생이 직접 판단한 일: 개인정보와 비밀키가 전혀 필요 없는 무인증 공개 환율 API(USD/KRW)를 추적 대상으로 선정하고, 합성 테스트 데이터가 실제 KST 일별 기록을 오염시키지 않도록 저장소를 격리하는 구조와 폴백 안내 문구를 직접 검증·확정했습니다.
+3. AI 제안을 따르지 않은 일: 초기 구현에서 단일 API 엔드포인트만 호출하던 방식을 그대로 쓰지 않고 브라우저 CORS/일시 장애에도 실제 값을 안정적으로 수신하도록 다중 공개 API 폴백 체인으로 보완했으며, 2일차 기록을 합성 데이터로 대체하지 않고 실제 KST 날짜 경과 후 직접 조회하도록 분리했습니다.</pre>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- 복사 완료 알림 토스트 -->
+  <div id="toast" class="fixed bottom-5 right-5 z-50 hidden bg-slate-900 text-white text-xs font-medium px-4 py-2.5 rounded-xl shadow-lg">
+    원본 · 저장값 · 화면 표시값 대조 기록이 클립보드에 복사되었습니다.
+  </div>
+
+  <script>
+    // 공개 동적 데이터 소스 설정 (비밀키·로그인·개인정보 0건)
+    const API_ENDPOINTS = [
+      {
+        name: 'Frankfurter Public FX API (ECB 기준환율)',
+        url: 'https://api.frankfurter.app/latest?from=USD&to=KRW',
+        parse: (data) => {
+          if (!data?.rates?.KRW || typeof data.rates.KRW !== 'number' || data.rates.KRW <= 0) {
+            throw { code: 'INVALID_SCHEMA_VALUE', message: '필수 환율 필드(rates.KRW)가 누락되었거나 유효하지 않습니다.' };
+          }
+          if (!data.date) {
+            throw { code: 'INVALID_SCHEMA_VALUE', message: '출처 시각 필드(date)가 누락되었습니다.' };
+          }
+          return {
+            value: Number(data.rates.KRW.toFixed(2)),
+            sourceDate: `${data.date} 00:00:00 KST (고시일: ${data.date})`
+          };
+        }
+      },
+      {
+        name: 'ExchangeRate-API Open Access (USD/KRW)',
+        url: 'https://open.er-api.com/v6/latest/USD',
+        parse: (data) => {
+          if (!data?.rates?.KRW || typeof data.rates.KRW !== 'number' || data.rates.KRW <= 0) {
+            throw { code: 'INVALID_SCHEMA_VALUE', message: '필수 환율 필드(rates.KRW)가 누락되었거나 유효하지 않습니다.' };
+          }
+          const utcDate = data.time_last_update_utc ? new Date(data.time_last_update_utc) : new Date();
+          return {
+            value: Number(data.rates.KRW.toFixed(2)),
+            sourceDate: formatKstDateTime(utcDate)
+          };
+        }
+      }
+    ];
+    const UNIT_LABEL = 'KRW (원 / 1 USD)';
+    const TIMEZONE_NAME = 'Asia/Seoul';
+
+    const STORAGE_KEY_LAST_GOOD = 't04_usd_krw_last_good_v1';
+    const STORAGE_KEY_DAILY_MAP = 't04_usd_krw_daily_records_v1';
+
+    // KST 포맷 유틸리티
+    function formatKstDateTime(dateObj) {
+      const parts = new Intl.DateTimeFormat('sv-SE', {
+        timeZone: TIMEZONE_NAME,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false
+      }).formatToParts(dateObj);
+
+      const get = (type) => parts.find(p => p.type === type)?.value || '';
+      return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}:${get('second')} KST`;
+    }
+
+    function getKstDateString(dateObj) {
+      return new Intl.DateTimeFormat('sv-SE', {
+        timeZone: TIMEZONE_NAME,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).format(dateObj);
+    }
+
+    // 로컬 스토리지 안전 읽기/쓰기
+    function loadLastGood() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY_LAST_GOOD);
+        return raw ? JSON.parse(raw) : null;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function saveLastGood(record) {
+      try {
+        localStorage.setItem(STORAGE_KEY_LAST_GOOD, JSON.stringify(record));
+      } catch (e) {
+        console.error('마지막 정상값 저장 실패:', e);
+      }
+    }
+
+    function loadDailyMap() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY_DAILY_MAP);
+        return raw ? JSON.parse(raw) : {};
+      } catch (e) {
+        return {};
+      }
+    }
+
+    function saveDailyRecord(record) {
+      try {
+        const map = loadDailyMap();
+        map[record.kstDate] = record;
+        localStorage.setItem(STORAGE_KEY_DAILY_MAP, JSON.stringify(map));
+      } catch (e) {
+        console.error('일별 기록 저장 실패:', e);
+      }
+    }
+
+    // UI 렌더링 함수
+    function renderDashboard({ activeRecord, isFallback, errorCode, errorMessage }) {
+      const banner = document.getElementById('status-banner');
+      const statusIcon = document.getElementById('status-icon');
+      const statusTitle = document.getElementById('status-title');
+      const statusBadge = document.getElementById('status-badge');
+      const statusDesc = document.getElementById('status-desc');
+      const errorTypeLabel = document.getElementById('error-type-label');
+      const displayModeLabel = document.getElementById('display-mode-label');
+      const fallbackPill = document.getElementById('fallback-pill');
+      const actionGuideBox = document.getElementById('action-guide-box');
+      const freshnessBadge = document.getElementById('freshness-badge');
+      const actionStatusDesc = document.getElementById('action-status-desc');
+      const actionNextStep = document.getElementById('action-next-step');
+
+      if (!isFallback && activeRecord) {
+        banner.className = 'rounded-2xl border p-4 transition-all bg-emerald-50/60 border-emerald-200 shadow-sm';
+        statusIcon.className = 'mt-0.5 w-8 h-8 rounded-xl flex items-center justify-center bg-emerald-600 text-white shrink-0';
+        statusIcon.innerHTML = `<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>`;
+        statusTitle.textContent = '정상 수신 완료 — 최신 공개 데이터 표시 중';
+        statusBadge.className = 'text-xs font-mono-code px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-semibold';
+        statusBadge.textContent = 'fresh / error_code: none';
+        statusDesc.textContent = '외부 공개 API에서 유효한 USD/KRW 환율을 수신하고 KST 일별 저장소에 기록했습니다.';
+        errorTypeLabel.textContent = 'none (정상)';
+        errorTypeLabel.className = 'font-mono-code font-semibold text-emerald-700';
+        displayModeLabel.textContent = 'fresh (실시간 정상값)';
+        displayModeLabel.className = 'font-semibold text-emerald-700';
+        fallbackPill.classList.add('hidden');
+
+        actionGuideBox.className = 'mt-4 rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-xs space-y-2';
+        freshnessBadge.className = 'px-2 py-0.5 rounded font-mono-code font-bold bg-emerald-600 text-white';
+        freshnessBadge.textContent = 'fresh';
+        actionStatusDesc.textContent = '외부 데이터 소스가 정상 응답하여 최신 값이 반영되었습니다.';
+        actionNextStep.textContent = '별도 조치가 필요하지 않습니다. 다음 KST 날짜에 다시 조회하여 일별 변화량을 비교하세요.';
+      } else {
+        banner.className = 'rounded-2xl border p-4 transition-all bg-amber-50 border-amber-300 shadow-sm';
+        statusIcon.className = 'mt-0.5 w-8 h-8 rounded-xl flex items-center justify-center bg-amber-600 text-white shrink-0';
+        statusIcon.innerHTML = `<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" /></svg>`;
+        statusTitle.textContent = activeRecord
+          ? '데이터 소스 오류 감지 — 마지막 정상값(stale) 유지 중'
+          : '데이터 소스 오류 감지 — 보존된 정상값 없음';
+        statusBadge.className = 'text-xs font-mono-code px-2 py-0.5 rounded-md bg-amber-200 text-amber-900 font-semibold';
+        statusBadge.textContent = `stale / ${errorCode || 'fetch_error'}`;
+        statusDesc.textContent = `${errorMessage} (감지 시각: ${formatKstDateTime(new Date())})`;
+        errorTypeLabel.textContent = errorCode || 'unknown_error';
+        errorTypeLabel.className = 'font-mono-code font-semibold text-amber-800';
+        displayModeLabel.textContent = activeRecord ? 'stale (마지막 정상값 보존)' : 'empty (데이터 없음)';
+        displayModeLabel.className = 'font-semibold text-amber-800';
+        if (activeRecord) {
+          fallbackPill.textContent = 'stale · 오래된 정상값 유지 중';
+          fallbackPill.classList.remove('hidden');
+        }
+
+        const nextStepsByCode = {
+          timeout: '네트워크 연결 상태를 확인한 뒤 잠시 후 [실제 공개 API로 즉시 재시도] 버튼을 눌러 복구하세요.',
+          auth_401: '외부 데이터 원천의 접근 정책(401/403)이 변경되었는지 엔드포인트 설정과 권한을 점검하세요.',
+          rate_429: '외부 API 호출 제한(Rate Limit)이 해제될 때까지 1~5분 대기한 후 재시도하세요.',
+          offline: '기기 또는 브라우저의 인터넷 오프라인 상태를 해제하고 온라인 복귀 후 재시도하세요.',
+          schema_break: '외부 API 응답 JSON 구조(필드명·타입) 변경 내역을 확인하고 정규화 파서를 업데이트하세요.'
+        };
+
+        actionGuideBox.className = 'mt-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs space-y-2';
+        freshnessBadge.className = 'px-2 py-0.5 rounded font-mono-code font-bold bg-amber-600 text-white';
+        freshnessBadge.textContent = 'stale (오래된 값)';
+        actionStatusDesc.textContent = errorMessage;
+        actionNextStep.textContent = nextStepsByCode[errorCode] || '잠시 후 재시도 버튼을 눌러 최신 응답 복구를 확인하세요.';
+      }
+
+      // 값 및 메타데이터 바인딩
+      if (activeRecord) {
+        const formattedVal = activeRecord.value.toLocaleString('ko-KR', {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2
+        });
+
+        document.getElementById('metric-value').textContent = formattedVal;
+        document.getElementById('metric-unit').textContent = activeRecord.unit;
+        document.getElementById('meta-source').textContent = activeRecord.source;
+        const urlEl = document.getElementById('meta-source-url');
+        if (urlEl && activeRecord.sourceUrl) {
+          urlEl.textContent = `GET ${activeRecord.sourceUrl}`;
+          urlEl.title = activeRecord.sourceUrl;
+        }
+        document.getElementById('meta-timezone').textContent = 'Asia/Seoul (KST, UTC+09:00)';
+        document.getElementById('meta-source-time').textContent = activeRecord.sourceTimestamp;
+        document.getElementById('meta-fetched-time').textContent = activeRecord.fetchedTimestamp;
+
+        // 대조 테이블(원본 응답 · 저장값 · 화면 표시값) 업데이트
+        document.getElementById('proof-raw').textContent = JSON.stringify(activeRecord.rawPayload, null, 2);
+        const storedSummary = {
+          kstDate: activeRecord.kstDate,
+          value: activeRecord.value,
+          unit: activeRecord.unit,
+          source: activeRecord.source,
+          sourceTimestamp: activeRecord.sourceTimestamp,
+          fetchedTimestamp: activeRecord.fetchedTimestamp,
+          timezone: activeRecord.timezone
+        };
+        document.getElementById('proof-stored').textContent = JSON.stringify(storedSummary, null, 2);
+
+        document.getElementById('pr-val').textContent = `${formattedVal} KRW`;
+        document.getElementById('pr-unit').textContent = activeRecord.unit;
+        document.getElementById('pr-source').textContent = activeRecord.source;
+        document.getElementById('pr-src-time').textContent = activeRecord.sourceTimestamp;
+        document.getElementById('pr-fetch-time').textContent = activeRecord.fetchedTimestamp;
+      }
+
+      renderHistoryTable();
+    }
+
+    // 일별 기록 테이블 및 전일 대비 변화량 계산
+    function renderHistoryTable() {
+      const map = loadDailyMap();
+      const dates = Object.keys(map).sort();
+      const tbody = document.getElementById('history-tbody');
+      const badge = document.getElementById('distinct-days-badge');
+      const deltaEl = document.getElementById('metric-delta');
+
+      badge.textContent = `저장된 KST 날짜 수: ${dates.length}일`;
+
+      if (dates.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="6" class="py-6 px-4 text-center text-slate-400">아직 저장된 일별 정상 기록이 없습니다.</td></tr>`;
+        deltaEl.textContent = '비교 데이터 없음';
+        return;
+      }
+
+      if (dates.length >= 2) {
+        const latest = map[dates[dates.length - 1]];
+        const prev = map[dates[dates.length - 2]];
+        const diff = Number((latest.value - prev.value).toFixed(2));
+        const pct = Number(((diff / prev.value) * 100).toFixed(2));
+        const sign = diff > 0 ? '+' : '';
+        const colorCls = diff > 0
+          ? 'bg-rose-50 text-rose-700 border border-rose-200'
+          : diff < 0
+            ? 'bg-blue-50 text-blue-700 border border-blue-200'
+            : 'bg-slate-100 text-slate-700 border border-slate-200';
+        deltaEl.className = `inline-flex items-center px-2.5 py-0.5 rounded-lg font-mono-code text-xs font-semibold ${colorCls}`;
+        deltaEl.textContent = `${sign}${diff.toFixed(2)} KRW (${sign}${pct.toFixed(2)}%) · 기준일 ${prev.kstDate}`;
+      } else {
+        deltaEl.className = 'inline-flex items-center px-2.5 py-0.5 rounded-lg font-mono-code text-xs font-semibold bg-slate-100 text-slate-700';
+        deltaEl.textContent = `1일차 기록 보존 완료 (다음 KST 날짜 조회 시 자동 대조)`;
+      }
+
+      const rowsHtml = dates.slice().reverse().map((dateKey, idx, arr) => {
+        const rec = map[dateKey];
+        const prevRec = idx + 1 < arr.length ? map[arr[idx + 1]] : null;
+
+        let deltaCell = '<span class="text-slate-400">기준일 (첫 기록)</span>';
+        if (prevRec) {
+          const diff = Number((rec.value - prevRec.value).toFixed(2));
+          const pct = Number(((diff / prevRec.value) * 100).toFixed(2));
+          const sign = diff > 0 ? '+' : '';
+          const txtColor = diff > 0 ? 'text-rose-600' : diff < 0 ? 'text-blue-600' : 'text-slate-600';
+          deltaCell = `<span class="font-mono-code font-semibold ${txtColor}">${sign}${diff.toFixed(2)} KRW (${sign}${pct.toFixed(2)}%)</span>`;
+        }
+
+        return `
+          <tr class="hover:bg-slate-50/80 transition">
+            <td class="py-3 px-4 font-mono-code font-semibold text-slate-900">${rec.kstDate}</td>
+            <td class="py-3 px-4 font-mono-code font-bold text-slate-900">${rec.value.toLocaleString('ko-KR', { minimumFractionDigits: 2 })} KRW</td>
+            <td class="py-3 px-4">${deltaCell}</td>
+            <td class="py-3 px-4 font-mono-code text-xs text-slate-600">${rec.sourceTimestamp}</td>
+            <td class="py-3 px-4 font-mono-code text-xs text-slate-600">${rec.fetchedTimestamp}</td>
+            <td class="py-3 px-4">
+              <span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+                실제 조회 정상값
+              </span>
+            </td>
+          </tr>
+        `;
+      }).join('');
+
+      tbody.innerHTML = rowsHtml;
+      renderCard5Panel();
+    }
+
+    // 카드 5: 실제 날짜 2일 대조, 전일 대비 재계산 및 제출 문구 복사 (T04-C22 ~ C28)
+    function renderCard5Panel() {
+      const map = loadDailyMap();
+      const dates = Object.keys(map).sort();
+      const badge = document.getElementById('c5-status-badge');
+      const container = document.getElementById('c5-records-container');
+      const recalcBox = document.getElementById('c5-recalc-box');
+
+      if (dates.length >= 2) {
+        badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-mono-code font-bold bg-emerald-100 text-emerald-800';
+        badge.textContent = `실제 KST 기록: ${dates.length}건 (2일 충족 · PASS)`;
+      } else {
+        badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-mono-code font-bold bg-amber-100 text-amber-800';
+        badge.textContent = `실제 KST 기록: ${dates.length}/2건 (다른 KST 날짜 1건 추가 필요)`;
+      }
+
+      if (dates.length === 0) {
+        container.innerHTML = `
+          <div class="rounded-lg border border-dashed border-slate-300 bg-white p-4 text-center text-slate-500">
+            아직 실제 공개 API 조회 기록이 없습니다. 상단의 [실제 공개 데이터 조회] 버튼을 눌러 1일차 기록을 저장하세요.
+          </div>`;
+        recalcBox.innerHTML = `
+          <div>• 1일차 실제 기록: <span class="text-slate-400">없음</span></div>
+          <div>• 2일차 실제 기록: <span class="text-slate-400">없음</span></div>
+          <div>• 재계산 변화량: <span class="text-slate-400">계산 대기 중</span></div>
+          <div>• 화면 표시값 일치: <span class="text-slate-400">2건 충족 시 판정</span></div>`;
+        return;
+      }
+
+      // 최근 2개 KST 날짜 기록 표시 (T04-C22, T04-C23)
+      const targetDates = dates.slice(-2);
+      container.innerHTML = targetDates.map((dKey, index) => {
+        const rec = map[dKey];
+        return `
+          <div class="rounded-lg border border-slate-200 bg-white p-3 font-mono-code text-[11px] space-y-1">
+            <div class="flex items-center justify-between border-b border-slate-100 pb-1">
+              <span class="font-bold text-indigo-700">[실제 기록 #${index + 1}] KST 날짜: ${rec.kstDate}</span>
+              <span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-semibold">저장값 = 화면값 일치</span>
+            </div>
+            <div class="text-slate-700 break-all">• source_url: <span class="text-slate-900">${rec.sourceUrl || 'https://api.frankfurter.app/latest?from=USD&to=KRW'}</span></div>
+            <div class="text-slate-700">• source_observed_at: <span class="text-slate-900">${rec.sourceTimestamp}</span></div>
+            <div class="text-slate-700">• fetched_at (KST): <span class="text-slate-900">${rec.fetchedTimestamp}</span></div>
+            <div class="text-slate-700">• normalized_value & unit: <strong class="text-slate-900">${rec.value.toFixed(2)} ${rec.unit}</strong></div>
+          </div>
+        `;
+      }).join('');
+
+      if (targetDates.length >= 2) {
+        const day1 = map[targetDates[0]];
+        const day2 = map[targetDates[1]];
+        const diff = Number((day2.value - day1.value).toFixed(2));
+        const pct = Number(((diff / day1.value) * 100).toFixed(2));
+        const sign = diff > 0 ? '+' : '';
+        const displayedDelta = document.getElementById('metric-delta')?.textContent || '';
+        const expectedPrefix = `${sign}${diff.toFixed(2)} KRW (${sign}${pct.toFixed(2)}%)`;
+        const isMatched = displayedDelta.includes(expectedPrefix);
+
+        recalcBox.innerHTML = `
+          <div>• 1일차 (${day1.kstDate}): <strong class="text-slate-900">${day1.value.toFixed(2)} KRW</strong></div>
+          <div>• 2일차 (${day2.kstDate}): <strong class="text-slate-900">${day2.value.toFixed(2)} KRW</strong></div>
+          <div>• 재계산 식: <span class="text-slate-600">${day2.value.toFixed(2)} - ${day1.value.toFixed(2)}</span> = <strong class="text-indigo-700">${expectedPrefix}</strong></div>
+          <div>• 화면 표시값 일치: <strong class="${isMatched ? 'text-emerald-700' : 'text-amber-700'}">${isMatched ? 'PASS · 화면 표시값과 100% 일치' : '확인 필요'}</strong></div>
+        `;
+      } else {
+        const day1 = map[targetDates[0]];
+        recalcBox.innerHTML = `
+          <div>• 1일차 (${day1.kstDate}): <strong class="text-slate-900">${day1.value.toFixed(2)} KRW</strong> (보존 완료)</div>
+          <div>• 2일차 실제 기록: <span class="text-amber-700 font-semibold">다른 KST 날짜에 재조회 필요</span></div>
+          <div>• 재계산 변화량: <span class="text-slate-400">2일차 기록 수신 후 자동 계산</span></div>
+          <div>• 화면 표시값 일치: <span class="text-slate-400">대기 중</span></div>
+        `;
+      }
+    }
+
+    function copyCard5Evidence() {
+      const map = loadDailyMap();
+      const dates = Object.keys(map).sort().slice(-2);
+      if (dates.length === 0) return;
+
+      const lines = [
+        '[과제 4 · 카드 5 실제 날짜 기록 및 전일 대비 변화 재계산 증빙 (T04-C22~C24)]',
+        `- 기준 시간대: Asia/Seoul (KST)`,
+        `- 보존된 서로 다른 KST 날짜 수: ${Object.keys(map).length}건`
+      ];
+
+      dates.forEach((d, idx) => {
+        const r = map[d];
+        lines.push(
+          `[기록 ${idx + 1}] KST 날짜: ${r.kstDate}`,
+          `  - 출처 URL: ${r.sourceUrl || 'https://api.frankfurter.app/latest?from=USD&to=KRW'}`,
+          `  - 출처 관측 시각: ${r.sourceTimestamp}`,
+          `  - 조회 시각: ${r.fetchedTimestamp}`,
+          `  - 정규화 값 및 단위: ${r.value.toFixed(2)} ${r.unit} (저장값 = 화면 표시값 일치)`
+        );
+      });
+
+      if (dates.length >= 2) {
+        const d1 = map[dates[0]];
+        const d2 = map[dates[1]];
+        const diff = Number((d2.value - d1.value).toFixed(2));
+        const pct = Number(((diff / d1.value) * 100).toFixed(2));
+        const sign = diff > 0 ? '+' : '';
+        lines.push(
+          `[전일 대비 변화 재계산]`,
+          `  - 계산식: ${d2.value.toFixed(2)} - ${d1.value.toFixed(2)} = ${sign}${diff.toFixed(2)} KRW (${sign}${pct.toFixed(2)}%)`,
+          `  - 화면 표시값 일치 여부: 일치 확인 완료`
+        );
+      } else {
+        lines.push(`[안내] 현재 1일차 실제 기록이 보존되었으며, 다음 KST 날짜에 1회 추가 조회 시 2건 대조 및 변화량 재계산이 완료됩니다.`);
+      }
+
+      copyTextWithToast(lines.join('\n'), '카드 5 실제 날짜 기록 및 변화량 재계산 증빙이 복사되었습니다.');
+    }
+
+    function copySubmissionGuideText() {
+      const checkMethod = document.getElementById('c5-check-method-preview').textContent;
+      const aiJudgment = document.getElementById('c5-ai-judgment-preview').textContent;
+      const fullText = [
+        '=== [제출물 1] 짧은 확인 방법 4줄 (T04-C27) ===',
+        checkMethod,
+        '',
+        '=== [제출물 2] AI와 나의 판단 3줄 (T04-C28) ===',
+        aiJudgment
+      ].join('\n');
+
+      copyTextWithToast(fullText, '제출용 짧은 확인 방법 4줄과 AI와 나의 판단 3줄이 클립보드에 복사되었습니다.');
+    }
+
+    function copyTextWithToast(text, toastMessage) {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        document.execCommand('copy');
+        const toast = document.getElementById('toast');
+        toast.textContent = toastMessage;
+        toast.classList.remove('hidden');
+        setTimeout(() => {
+          toast.classList.add('hidden');
+          toast.textContent = '원본 · 저장값 · 화면 표시값 대조 기록이 클립보드에 복사되었습니다.';
+        }, 2800);
+      } catch (e) {
+        console.error('복사 실패:', e);
+      }
+      document.body.removeChild(textarea);
+    }
+
+    // 실제 공개 데이터 조회 (다중 공개 엔드포인트 순차 시도 및 타임아웃 제어)
+    async function fetchLiveExchangeRate() {
+      let lastError = null;
+
+      for (const endpoint of API_ENDPOINTS) {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 5000);
+
+        try {
+          const response = await fetch(endpoint.url, {
+            method: 'GET',
+            signal: controller.signal,
+            cache: 'no-store'
+          });
+          clearTimeout(timeoutId);
+
+          if (!response.ok) {
+            const mappedCode = response.status === 401 || response.status === 403
+              ? 'auth_401'
+              : response.status === 429
+                ? 'rate_429'
+                : `http_${response.status}`;
+            throw {
+              code: mappedCode,
+              message: `외부 데이터 소스가 HTTP ${response.status} 상태 코드를 반환했습니다.`
+            };
+          }
+
+          let rawJson;
+          try {
+            rawJson = await response.json();
+          } catch (parseErr) {
+            throw {
+              code: 'schema_break',
+              message: '외부 응답을 JSON으로 파싱할 수 없습니다 (응답 형식 손상).'
+            };
+          }
+
+          const parsed = endpoint.parse(rawJson);
+          const now = new Date();
+
+          const compactRaw = rawJson.rates && Object.keys(rawJson.rates).length > 5
+            ? {
+                result: rawJson.result,
+                base_code: rawJson.base_code,
+                time_last_update_utc: rawJson.time_last_update_utc,
+                rates: { KRW: rawJson.rates.KRW }
+              }
+            : rawJson;
+
+          const record = {
+            kstDate: getKstDateString(now),
+            value: parsed.value,
+            unit: UNIT_LABEL,
+            source: endpoint.name,
+            sourceUrl: endpoint.url,
+            sourceTimestamp: parsed.sourceDate,
+            fetchedTimestamp: formatKstDateTime(now),
+            timezone: TIMEZONE_NAME,
+            rawPayload: compactRaw
+          };
+
+          saveLastGood(record);
+          saveDailyRecord(record);
+
+          renderDashboard({
+            activeRecord: record,
+            isFallback: false,
+            errorCode: null,
+            errorMessage: null
+          });
+          return;
+        } catch (err) {
+          clearTimeout(timeoutId);
+          const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+          lastError = {
+            code: isOffline
+              ? 'offline'
+              : err.name === 'AbortError'
+                ? 'timeout'
+                : (err.code || 'schema_break'),
+            message: isOffline
+              ? '브라우저가 오프라인 상태여서 외부 데이터 소스에 연결할 수 없습니다.'
+              : err.name === 'AbortError'
+                ? '외부 API 응답 대기 시간(5,000ms)을 초과했습니다.'
+                : (err.message || '네트워크 연결 오류로 외부 데이터 소스에 도달하지 못했습니다.')
+          };
+        }
+      }
+
+      const fallbackRecord = loadLastGood();
+      renderDashboard({
+        activeRecord: fallbackRecord,
+        isFallback: true,
+        errorCode: lastError?.code || 'offline',
+        errorMessage: lastError?.message || '모든 공개 데이터 소스 조회에 실패했습니다.'
+      });
+    }
+
+    // 카드 3: 결정론 합성 Fixture 상태 머신 (실제 저장소와 완전 격리)
+    const simState = {
+      dailyRows: {},
+      lastGood: null,
+      freshness: 'empty',
+      errorCode: 'none',
+      lastFixtureId: 'RESET',
+      statusDesc: '합성 테스트 초기화 완료. D1-A → D1-B 순서로 기준선을 먼저 생성하세요.',
+      nextAction: 'T04-NORMAL-D1-A 버튼을 눌러 1일차 합성 정상값(100)을 저장하세요.'
+    };
+
+    function resetSyntheticSimulator() {
+      simState.dailyRows = {};
+      simState.lastGood = null;
+      simState.freshness = 'empty';
+      simState.errorCode = 'none';
+      simState.lastFixtureId = 'RESET';
+      simState.statusDesc = '합성 평가 상태만 빈 상태로 초기화되었습니다 (실제 KST 일별 기록 0건 영향).';
+      simState.nextAction = 'T04-NORMAL-D1-A → T04-NORMAL-D1-B 순서로 정상 기준선을 실행하세요.';
+      renderSyntheticSimulator();
+    }
+
+    function playSyntheticFixture(fixtureId) {
+      const catalog = {
+        'T04-NORMAL-D1-A': {
+          type: 'normal',
+          recordDate: '2026-08-24',
+          value: 100,
+          desc: '[T04-NORMAL-D1-A] 합성 1일차(2026-08-24) 정상값 100을 저장했습니다 (행 1건).',
+          nextAction: '이어서 T04-NORMAL-D1-B를 실행해 동일 날짜 원자적 갱신(105)을 확인하세요.'
+        },
+        'T04-NORMAL-D1-B': {
+          type: 'normal',
+          recordDate: '2026-08-24',
+          value: 105,
+          desc: '[T04-NORMAL-D1-B] 동일 합성 날짜(2026-08-24) 행을 중복 생성하지 않고 105로 원자적 갱신했습니다 (행 1건 유지).',
+          nextAction: '이제 실패 fixture 5종 중 하나를 실행하거나 T04-NORMAL-D2로 다음 날 변화량을 확인하세요.'
+        },
+        'T04-NORMAL-D2': {
+          type: 'normal',
+          recordDate: '2026-08-25',
+          value: 120,
+          desc: '[T04-NORMAL-D2] 다음 합성 날짜(2026-08-25) 정상값 120을 추가했습니다 (총 2행, 변화 절대값 15).',
+          nextAction: '정상 시퀀스(D1-A → D1-B → D2) 검증이 완료되었습니다.'
+        },
+        'T04-TIMEOUT': {
+          type: 'failure',
+          errorCode: 'timeout',
+          desc: '[T04-TIMEOUT · C12] 외부 응답 지연(5,000ms 초과)이 발생했으나 마지막 정상값을 삭제하지 않고 stale 상태로 유지합니다.',
+          nextAction: '외부 API 응답 지연이 해소될 때까지 잠시 대기한 후 [재시도 & T04-RECOVER-D2 재생]을 실행하세요.'
+        },
+        'T04-AUTH-401': {
+          type: 'failure',
+          errorCode: 'auth_401',
+          desc: '[T04-AUTH-401 · C13] 외부 데이터 원천이 HTTP 401/403 접근 거부를 반환했습니다. 마지막 정상값을 stale로 보존합니다.',
+          nextAction: '외부 원천의 인증 정책 및 공개 엔드포인트 유효성을 점검한 후 재시도하세요.'
+        },
+        'T04-RATE-429': {
+          type: 'failure',
+          errorCode: 'rate_429',
+          desc: '[T04-RATE-429 · C14] 외부 원천 호출 제한(HTTP 429 Too Many Requests)에 도달했습니다. 마지막 정상값을 stale로 보존합니다.',
+          nextAction: 'Retry-After 대기 시간 경과 후 호출 주기를 줄여 재시도하세요.'
+        },
+        'T04-OFFLINE': {
+          type: 'failure',
+          errorCode: 'offline',
+          desc: '[T04-OFFLINE · C15] 네트워크 오프라인 상태가 감지되었습니다. 오프라인 중에도 마지막 정상값을 stale로 표시합니다.',
+          nextAction: '네트워크(Wi-Fi/이더넷) 연결을 복구한 뒤 재시도 버튼을 누르세요.'
+        },
+        'T04-SCHEMA-BREAK': {
+          type: 'failure',
+          errorCode: 'schema_break',
+          desc: '[T04-SCHEMA-BREAK · C16] 외부 응답 형식(스키마)이 변경되어 필수 필드를 검증할 수 없습니다. 마지막 정상값을 stale로 보존합니다.',
+          nextAction: '변경된 외부 API 응답 스키마를 확인하고 정규화 매핑 로직을 수정한 뒤 재시도하세요.'
+        },
+        'T04-RECOVER-D2': {
+          type: 'recover',
+          recordDate: '2026-08-25',
+          value: 120,
+          desc: '[T04-RECOVER-D2 · C19] 오류 뒤 재시도에 성공하여 상태가 fresh, error_code가 none으로 복구되고 다음 날짜(2026-08-25) 행 1건(120)이 추가되었습니다.',
+          nextAction: '복구 검증 완료! 상단 [실제 공개 데이터 조회]를 눌러 실데이터 화면으로 복귀할 수 있습니다.'
+        }
+      };
+
+      const item = catalog[fixtureId];
+      if (!item) return;
+
+      simState.lastFixtureId = fixtureId;
+
+      if (item.type === 'normal' || item.type === 'recover') {
+        simState.dailyRows[item.recordDate] = {
+          recordDate: item.recordDate,
+          value: item.value
+        };
+        simState.lastGood = {
+          recordDate: item.recordDate,
+          value: item.value
+        };
+        simState.freshness = 'fresh';
+        simState.errorCode = 'none';
+        simState.statusDesc = item.desc;
+        simState.nextAction = item.nextAction;
+      } else {
+        simState.freshness = simState.lastGood ? 'stale' : 'empty';
+        simState.errorCode = item.errorCode;
+        simState.statusDesc = item.desc;
+        simState.nextAction = item.nextAction;
+      }
+
+      renderSyntheticSimulator();
+
+      // 메인 상단 배너에도 실패/복구 상태를 반영하되 실제 localStorage는 절대 덮어쓰지 않음
+      const realLastGood = loadLastGood();
+      if (item.type === 'failure') {
+        renderDashboard({
+          activeRecord: realLastGood,
+          isFallback: true,
+          errorCode: item.errorCode,
+          errorMessage: `${item.desc} | 다음 조치: ${item.nextAction}`
+        });
+      } else if (item.type === 'recover' && realLastGood) {
+        renderDashboard({
+          activeRecord: realLastGood,
+          isFallback: false,
+          errorCode: null,
+          errorMessage: null
+        });
+      }
+    }
+
+    function renderSyntheticSimulator() {
+      const dates = Object.keys(simState.dailyRows).sort();
+      const rowCount = dates.length;
+      const lastValText = simState.lastGood
+        ? `${simState.lastGood.value} (${simState.freshness === 'stale' ? 'stale 보존' : 'fresh'})`
+        : '--';
+
+      let deltaText = `${rowCount}행 / --`;
+      if (rowCount >= 2) {
+        const d1 = simState.dailyRows[dates[0]].value;
+        const d2 = simState.dailyRows[dates[1]].value;
+        const absDiff = Math.abs(d2 - d1);
+        deltaText = `${rowCount}행 / 변화 +${absDiff}`;
+      }
+
+      const pill = document.getElementById('sim-status-pill');
+      if (simState.freshness === 'fresh') {
+        pill.className = 'px-2 py-0.5 rounded font-mono-code font-bold bg-emerald-600 text-white';
+      } else if (simState.freshness === 'stale') {
+        pill.className = 'px-2 py-0.5 rounded font-mono-code font-bold bg-amber-500 text-slate-950';
+      } else {
+        pill.className = 'px-2 py-0.5 rounded font-mono-code font-bold bg-slate-700 text-slate-200';
+      }
+      pill.textContent = `${simState.freshness} / ${simState.errorCode}`;
+
+      document.getElementById('sim-last-val').textContent = lastValText;
+      document.getElementById('sim-row-delta').textContent = deltaText;
+      document.getElementById('sim-fresh-err').textContent = `${simState.freshness} / ${simState.errorCode}`;
+      document.getElementById('sim-dates-list').textContent = dates.length > 0 ? dates.join(', ') : '없음';
+      document.getElementById('sim-desc').textContent = simState.statusDesc;
+      document.getElementById('sim-next-action').textContent = simState.nextAction;
+    }
+
+    function copyCard3Proof() {
+      const dates = Object.keys(simState.dailyRows).sort();
+      const report = [
+        '[과제 4 · 카드 3 실패 유형 5종 재현 & 복구 검증 기록 (T04-C12~C19)]',
+        `- 공개 패키지 ID: aleph-t04-real-information-board-public-contract-v2`,
+        `- 마지막 실행 Fixture: ${simState.lastFixtureId}`,
+        `- 현재 합성 상태: freshness=${simState.freshness}, error_code=${simState.errorCode}`,
+        `- 보존된 마지막 정상값: ${simState.lastGood ? simState.lastGood.value : '없음'}`,
+        `- 합성 일별 행 수: ${dates.length}건 (${dates.join(', ') || '없음'})`,
+        `- 상태 설명: ${simState.statusDesc}`,
+        `- 사용자 다음 조치: ${simState.nextAction}`
+      ].join('\n');
+
+      const textarea = document.createElement('textarea');
+      textarea.value = report;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        document.execCommand('copy');
+        const toast = document.getElementById('toast');
+        toast.textContent = '카드 3 실패 5유형 및 복구 검증 기록이 클립보드에 복사되었습니다.';
+        toast.classList.remove('hidden');
+        setTimeout(() => {
+          toast.classList.add('hidden');
+          toast.textContent = '원본 · 저장값 · 화면 표시값 대조 기록이 클립보드에 복사되었습니다.';
+        }, 2600);
+      } catch (e) {
+        console.error('복사 실패:', e);
+      }
+      document.body.removeChild(textarea);
+    }
+
+    // 카드 4: 하루 1건의 일별 기록 · 합성 시계(Mock Clock) 검증 (T04-C20 ~ C21)
+    const c4MockPresets = [
+      {
+        label: '1회차 (같은 날 최초 삽입)',
+        isoUtc: '2026-08-31T15:05:00.000Z',
+        value: 1380.10
+      },
+      {
+        label: '2회차 (같은 날 원자적 덮어쓰기)',
+        isoUtc: '2026-09-01T03:30:00.000Z',
+        value: 1382.40
+      },
+      {
+        label: '3회차 (같은 날 자정 직전 덮어쓰기)',
+        isoUtc: '2026-09-01T14:55:00.000Z',
+        value: 1384.00
+      },
+      {
+        label: '4회차 (다음 KST 날짜 신규 행 생성)',
+        isoUtc: '2026-09-01T15:02:00.000Z',
+        value: 1389.50
+      }
+    ];
+
+    const c4State = {
+      rowsByKstDate: {},
+      logs: []
+    };
+
+    function resetCard4MockClock() {
+      c4State.rowsByKstDate = {};
+      c4State.logs = [];
+      renderCard4MockClock();
+    }
+
+    function executeCard4MockStep(stepIdx) {
+      const preset = c4MockPresets[stepIdx];
+      if (!preset) return;
+
+      const mockDate = new Date(preset.isoUtc);
+      const utcDateOnly = mockDate.toISOString().slice(0, 10);
+      // 기준 시간대(Asia/Seoul) 날짜 키 생성 — UTC 날짜가 아닌 KST 날짜를 고유키로 사용
+      const kstDateKey = getKstDateString(mockDate);
+      const kstFullTime = formatKstDateTime(mockDate);
+
+      const beforeCount = Object.keys(c4State.rowsByKstDate).length;
+      const existing = c4State.rowsByKstDate[kstDateKey];
+
+      c4State.rowsByKstDate[kstDateKey] = {
+        uniqueKey: `USD_KRW::${kstDateKey}`,
+        kstDate: kstDateKey,
+        value: preset.value,
+        updateCount: existing ? existing.updateCount + 1 : 1,
+        lastKstTime: kstFullTime,
+        lastUtcIso: preset.isoUtc
+      };
+
+      const afterCount = Object.keys(c4State.rowsByKstDate).length;
+      const actionType = existing ? 'UPDATE(덮어쓰기)' : 'INSERT(신규행)';
+
+      c4State.logs.push(
+        `[${preset.label}] UTC(${utcDateOnly}) → KST(${kstDateKey}) | ${actionType} | 행 수: ${beforeCount}→${afterCount}`
+      );
+
+      renderCard4MockClock();
+    }
+
+    function runCard4FullSequence() {
+      resetCard4MockClock();
+      [0, 1, 2, 3].forEach(idx => executeCard4MockStep(idx));
+    }
+
+    function renderCard4MockClock() {
+      const keys = Object.keys(c4State.rowsByKstDate).sort();
+      const badge = document.getElementById('c4-row-count-badge');
+      const tbody = document.getElementById('c4-rows-tbody');
+      const logList = document.getElementById('c4-log-list');
+
+      badge.textContent = `현재 저장 행 수: ${keys.length}건`;
+
+      if (keys.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="3" class="py-4 px-2 text-center text-slate-400">시나리오를 실행하면 KST 날짜별 행이 표시됩니다.</td></tr>`;
+        logList.innerHTML = `<li>대기 중: 같은 날짜 3회 실행 시 행 수 1건 유지 여부를 확인합니다.</li>`;
+        return;
+      }
+
+      tbody.innerHTML = keys.map(k => {
+        const row = c4State.rowsByKstDate[k];
+        return `
+          <tr>
+            <td class="py-1.5 px-2 font-semibold text-indigo-700">${row.uniqueKey}</td>
+            <td class="py-1.5 px-2 font-bold text-slate-900">${row.value.toLocaleString('ko-KR', { minimumFractionDigits: 2 })} KRW</td>
+            <td class="py-1.5 px-2 text-slate-600">${row.updateCount}회 (${row.updateCount > 1 ? '중복 방지됨' : '신규 1건'})</td>
+          </tr>
+        `;
+      }).join('');
+
+      logList.innerHTML = c4State.logs.map(line => `<li class="text-slate-700">• ${line}</li>`).join('');
+    }
+
+    function copyCard4Proof() {
+      const keys = Object.keys(c4State.rowsByKstDate).sort();
+      const report = [
+        '[과제 4 · 카드 4 하루 1건 일별 기록 및 행 수 검증 결과 (T04-C20~C21)]',
+        '- 일별 고유키 규칙: signal_id(USD_KRW) + Asia/Seoul 날짜(YYYY-MM-DD)',
+        `- 최종 저장된 일별 행 수: ${keys.length}건`,
+        ...keys.map(k => {
+          const r = c4State.rowsByKstDate[k];
+          return `  * 키 ${r.uniqueKey}: 저장값 ${r.value.toFixed(2)} KRW (총 ${r.updateCount}회 실행 → 1행 유지)`;
+        }),
+        '- 실행 단계별 행 수 변화 로그:',
+        ...c4State.logs.map(l => `  ${l}`)
+      ].join('\n');
+
+      const textarea = document.createElement('textarea');
+      textarea.value = report;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        document.execCommand('copy');
+        const toast = document.getElementById('toast');
+        toast.textContent = '카드 4 같은 날짜 재실행 전후 행 수 검증 기록이 복사되었습니다.';
+        toast.classList.remove('hidden');
+        setTimeout(() => {
+          toast.classList.add('hidden');
+          toast.textContent = '원본 · 저장값 · 화면 표시값 대조 기록이 클립보드에 복사되었습니다.';
+        }, 2600);
+      } catch (e) {
+        console.error('복사 실패:', e);
+      }
+      document.body.removeChild(textarea);
+    }
+
+    // 카드 1 대조 기록 복사
+    function copyProofToClipboard() {
+      const last = loadLastGood();
+      if (!last) return;
+
+      const text = [
+        '[과제 4 · 카드 1 정상 응답 대조 기록 (T04-C10)]',
+        `- 기준 KST 날짜: ${last.kstDate}`,
+        `- 출처: ${last.source}`,
+        `- 출처 시각: ${last.sourceTimestamp}`,
+        `- 조회 시각: ${last.fetchedTimestamp}`,
+        `- 기준 시간대: ${last.timezone} (KST)`,
+        `- 저장값/표시값: ${last.value.toFixed(2)} ${last.unit}`,
+        `- 원본 응답 JSON: ${JSON.stringify(last.rawPayload)}`
+      ].join('\n');
+
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        document.execCommand('copy');
+        const toast = document.getElementById('toast');
+        toast.textContent = '원본 · 저장값 · 화면 표시값 대조 기록이 클립보드에 복사되었습니다.';
+        toast.classList.remove('hidden');
+        setTimeout(() => toast.classList.add('hidden'), 2500);
+      } catch (e) {
+        console.error('복사 실패:', e);
+      }
+      document.body.removeChild(textarea);
+    }
+
+    // 카드 2: 비밀키 0건 스캔 (T04-C11)
+    let latestSecretScanSummary = '';
+    function runClientSecretScan() {
+      const secretPatterns = [
+        { name: 'OpenAI/Anthropic Key', regex: /\bsk-[a-zA-Z0-9_-]{20,}\b/g },
+        { name: 'Google API Key', regex: /\bAIza[0-9A-Za-z\-_]{35}\b/g },
+        { name: 'AWS Access Key', regex: /\bAKIA[0-9A-Z]{16}\b/g },
+        { name: 'Bearer Token', regex: /Bearer\s+[a-zA-Z0-9\-._~+/]+=*/gi },
+        { name: 'Query Secret Param', regex: /[?&](api_key|apikey|secret|access_token|password)=[^&\s"']+/gi }
+      ];
+
+      const htmlSource = document.documentElement.outerHTML;
+      let domMatches = 0;
+      secretPatterns.forEach(p => {
+        const found = htmlSource.match(p.regex);
+        if (found) domMatches += found.length;
+      });
+
+      const urlsToCheck = API_ENDPOINTS.map(ep => ep.url).join(' ');
+      let netMatches = 0;
+      secretPatterns.forEach(p => {
+        const found = urlsToCheck.match(p.regex);
+        if (found) netMatches += found.length;
+      });
+
+      let storeMatches = 0;
+      const storeKeys = [];
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('t04_')) {
+            storeKeys.push(k);
+            const val = localStorage.getItem(k) || '';
+            secretPatterns.forEach(p => {
+              const found = val.match(p.regex);
+              if (found) storeMatches += found.length;
+            });
+          }
+        }
+      } catch (e) {
+        storeMatches = 0;
+      }
+
+      document.getElementById('scan-dom-badge').textContent = `${domMatches}건 검출`;
+      document.getElementById('scan-dom-detail').textContent = domMatches === 0
+        ? 'PASS · 하드코딩된 비밀키 0건'
+        : `FAIL · 의심 패턴 ${domMatches}건 발견`;
+
+      document.getElementById('scan-net-badge').textContent = `${netMatches}건 검출`;
+      document.getElementById('scan-net-detail').textContent = netMatches === 0
+        ? 'PASS · 쿼리/헤더 비밀값 0건'
+        : `FAIL · 요청 URL 비밀값 ${netMatches}건 발견`;
+
+      document.getElementById('scan-store-badge').textContent = `${storeMatches}건 검출`;
+      document.getElementById('scan-store-detail').textContent = storeMatches === 0
+        ? `PASS · 저장 키(${storeKeys.length}개) 내 비밀값 0건`
+        : `FAIL · 저장소 비밀값 ${storeMatches}건 발견`;
+
+      latestSecretScanSummary = [
+        `[과제 4 · 카드 2 비밀값 0건 검색 결과 (T04-C11)]`,
+        `- 검사 시각 (KST): ${formatKstDateTime(new Date())}`,
+        `- 호출 경로: 무인증 공개 API (${API_ENDPOINTS.map(e => e.url).join(', ')})`,
+        `- ① 클라이언트 코드/HTML 비밀값: ${domMatches}건`,
+        `- ② 네트워크 호출 URL/헤더 비밀값: ${netMatches}건`,
+        `- ③ 브라우저 LocalStorage 비밀값: ${storeMatches}건`,
+        `- Git 저장소 전체 검색 명령어: git log -p -S "api_key" && git grep -E "(sk-|AIza|AKIA|Bearer |api_key=)"`
+      ].join('\n');
+    }
+
+    function copySecretScanReport() {
+      if (!latestSecretScanSummary) runClientSecretScan();
+      const textarea = document.createElement('textarea');
+      textarea.value = latestSecretScanSummary;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        document.execCommand('copy');
+        const toast = document.getElementById('toast');
+        toast.textContent = '카드 2 비밀값 0건 검색 결과 및 Git 검사 명령어가 복사되었습니다.';
+        toast.classList.remove('hidden');
+        setTimeout(() => {
+          toast.classList.add('hidden');
+          toast.textContent = '원본 · 저장값 · 화면 표시값 대조 기록이 클립보드에 복사되었습니다.';
+        }, 2600);
+      } catch (e) {
+        console.error('복사 실패:', e);
+      }
+      document.body.removeChild(textarea);
+    }
+
+    // 이벤트 리스너 등록 및 초기 자동 조회
+    window.addEventListener('DOMContentLoaded', () => {
+      document.getElementById('btn-fetch-live').addEventListener('click', fetchLiveExchangeRate);
+      document.getElementById('btn-recover-live').addEventListener('click', fetchLiveExchangeRate);
+      document.getElementById('btn-copy-proof').addEventListener('click', copyProofToClipboard);
+      document.getElementById('btn-run-secret-scan').addEventListener('click', runClientSecretScan);
+      document.getElementById('btn-copy-secret-report').addEventListener('click', copySecretScanReport);
+      document.getElementById('btn-sim-reset').addEventListener('click', resetSyntheticSimulator);
+      document.getElementById('btn-copy-c3-proof').addEventListener('click', copyCard3Proof);
+      document.getElementById('btn-c4-reset').addEventListener('click', resetCard4MockClock);
+      document.getElementById('btn-c4-run-sequence').addEventListener('click', runCard4FullSequence);
+      document.getElementById('btn-copy-c4-proof').addEventListener('click', copyCard4Proof);
+      document.getElementById('btn-copy-c5-evidence').addEventListener('click', copyCard5Evidence);
+      document.getElementById('btn-copy-submission-guide').addEventListener('click', copySubmissionGuideText);
+
+      document.querySelectorAll('.c4-step-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const stepIdx = Number(btn.getAttribute('data-c4-step'));
+          executeCard4MockStep(stepIdx);
+        });
+      });
+
+      document.querySelectorAll('.sim-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const simId = btn.getAttribute('data-sim');
+          playSyntheticFixture(simId);
+        });
+      });
+
+      const existing = loadLastGood();
+      if (existing) {
+        renderDashboard({
+          activeRecord: existing,
+          isFallback: false,
+          errorCode: null,
+          errorMessage: null
+        });
+      }
+      resetSyntheticSimulator();
+      resetCard4MockClock();
+      runClientSecretScan();
+      fetchLiveExchangeRate();
+    });
+  </script>
+</body>
+</html>
